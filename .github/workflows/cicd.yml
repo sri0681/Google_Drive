@@ -1,0 +1,80 @@
+name: CI/CD Pipeline
+
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+env:
+  APP_PORT: 8098
+
+jobs:
+  build-test-push:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v7
+
+      - name: Build Docker image
+        run: |
+          docker build -t 1806/myapp:${{ github.run_number }} .
+
+      - name: Test Docker container
+        run: |
+          docker run -d --name myapp-test \
+            -p 8097:${APP_PORT} \
+            1806/myapp:${{ github.run_number }}
+
+          for i in $(seq 1 30); do
+            if curl -fsS http://localhost:8097/ > /dev/null; then
+              echo "Application test passed!"
+              exit 0
+            fi
+            sleep 1
+          done
+
+          echo "Application test failed!"
+          docker logs myapp-test
+          exit 1
+
+      - name: Login to Docker Hub
+        env:
+          DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
+        run: |
+          echo "$DOCKERHUB_TOKEN" | \
+            docker login -u 1806 --password-stdin
+
+      - name: Push Docker image
+        run: |
+          docker push 1806/myapp:${{ github.run_number }}
+
+  deploy:
+    needs: build-test-push
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Configure SSH
+        env:
+          SSH_PRIVATE_KEY: ${{ secrets.EC2_SSH_KEY }}
+        run: |
+          mkdir -p ~/.ssh
+          printf '%s\n' "$SSH_PRIVATE_KEY" > ~/.ssh/gha_key
+          chmod 600 ~/.ssh/gha_key
+          ssh-keyscan -H 16.171.24.219 >> ~/.ssh/known_hosts
+
+      - name: Deploy to EC2
+        run: |
+          ssh -i ~/.ssh/gha_key ubuntu@16.171.24.219 << EOF
+            sudo docker pull 1806/myapp:${{ github.run_number }}
+
+            sudo docker rm -f myapp-gha || true
+
+            sudo docker run -d \
+              --name myapp-gha \
+              -p 8099:${APP_PORT} \
+              1806/myapp:${{ github.run_number }}
+
+            sudo docker ps
+          EOF
