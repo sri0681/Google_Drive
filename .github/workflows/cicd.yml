@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
 
 env:
-  APP_PORT: 8098
+  APP_PORT: 80
 
 jobs:
   build-test-push:
