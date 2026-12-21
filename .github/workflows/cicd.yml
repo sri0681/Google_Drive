@@ -1,54 +1,49 @@
-name: CI/CD Pipeline
+name: CI/CD
 
 on:
   push:
-    branches:
-      - main
+    branches: [main]
   workflow_dispatch:
 
 env:
-  APP_PORT: 80
+  APP_PORT: '80'
+  DOCKERHUB_USER: 'sri1806'
+  IMAGE: 'sri1806/myapp:${{ github.run_number }}'
+  EC2_HOST: '16.171.24.219'
 
 jobs:
   build-test-push:
     runs-on: ubuntu-latest
 
     steps:
-      - name: Checkout code
+      - name: Get the code
         uses: actions/checkout@v7
 
-      - name: Build Docker image
-        run: |
-          docker build -t 1806/myapp:${{ github.run_number }} .
+      - name: Build the image
+        run: docker build -t "$IMAGE" .
 
-      - name: Test Docker container
+      - name: Test the image
         run: |
-          docker run -d --name myapp-test \
-            -p 8097:${APP_PORT} \
-            1806/myapp:${{ github.run_number }}
+          docker run -d --name test -p 8000:"$APP_PORT" "$IMAGE"
 
           for i in $(seq 1 30); do
-            if curl -fsS http://localhost:8097/ > /dev/null; then
-              echo "Application test passed!"
+            if curl -sf http://localhost:8000/ > /dev/null; then
+              echo "Application test passed"
               exit 0
             fi
             sleep 1
           done
 
-          echo "Application test failed!"
-          docker logs myapp-test
+          echo "Application test failed. Container logs:"
+          docker logs test || true
           exit 1
 
-      - name: Login to Docker Hub
+      - name: Push to Docker Hub
         env:
           DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
         run: |
-          echo "$DOCKERHUB_TOKEN" | \
-            docker login -u 1806 --password-stdin
-
-      - name: Push Docker image
-        run: |
-          docker push 1806/myapp:${{ github.run_number }}
+          printf '%s' "$DOCKERHUB_TOKEN" | docker login -u "$DOCKERHUB_USER" --password-stdin
+          docker push "$IMAGE"
 
   deploy:
     needs: build-test-push
@@ -57,24 +52,24 @@ jobs:
     steps:
       - name: Configure SSH
         env:
-          SSH_PRIVATE_KEY: ${{ secrets.EC2_SSH_KEY }}
+          SSH_KEY: ${{ secrets.EC2_SSH_KEY }}
         run: |
-          mkdir -p ~/.ssh
-          printf '%s\n' "$SSH_PRIVATE_KEY" > ~/.ssh/gha_key
+          install -m 700 -d ~/.ssh
+          printf '%s\n' "$SSH_KEY" > ~/.ssh/gha_key
           chmod 600 ~/.ssh/gha_key
-          ssh-keyscan -H 16.171.24.219 >> ~/.ssh/known_hosts
+          ssh-keyscan -H "$EC2_HOST" >> ~/.ssh/known_hosts
 
       - name: Deploy to EC2
         run: |
-          ssh -i ~/.ssh/gha_key ubuntu@16.171.24.219 << EOF
-            sudo docker pull 1806/myapp:${{ github.run_number }}
+          ssh -i ~/.ssh/gha_key \
+            -o StrictHostKeyChecking=yes \
+            ubuntu@"$EC2_HOST" \
+            "sudo docker pull '$IMAGE' &&
+             (sudo docker rm -f myapp-gha || true) &&
+             sudo docker run -d --name myapp-gha -p 8099:$APP_PORT '$IMAGE' &&
+             sudo docker ps"
 
-            sudo docker rm -f myapp-gha || true
+      - name: Clean up SSH key
+        if: always()
+        run: rm -f ~/.ssh/gha_key
 
-            sudo docker run -d \
-              --name myapp-gha \
-              -p 8099:${APP_PORT} \
-              1806/myapp:${{ github.run_number }}
-
-            sudo docker ps
-          EOF
